@@ -1,9 +1,7 @@
 {
   "provider": "anthropic",
-  "model_id": "claude-sonnet-4-6",
-  "temperature": 0,
+  "model_id": "claude-opus-4-7",
   "max_tokens": 512,
-  "top_p": 1.0,
   "structured_output_method": "tool_use",
   "tool_schema": {
     "name": "record_classification",

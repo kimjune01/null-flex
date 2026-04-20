@@ -21,7 +21,7 @@ import csv
 import random
 from collections import Counter
 
-HARD_CAP = 2000
+HARD_CAP = 1938
 MC_SAMPLES = 10_000
 INNER_MC = 1000
 BATCH_SIZES = [30, 50, 50, 50]

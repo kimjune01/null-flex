@@ -24,7 +24,7 @@ import sys
 
 BATCH_SIZES = [30, 50, 50, 50]
 LATER_BATCH_SIZE = 100
-HARD_CAP = 2000
+HARD_CAP = 1938
 RESULTS_PATH = 'results.csv'
 POSTERIORS_PATH = 'posteriors_by_batch.csv'
 TERMINAL_DECISIONS = ('success', 'failure', 'pipeline_futility',

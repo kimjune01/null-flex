@@ -48,7 +48,7 @@ ATTEMPTS_PATH = 'response_attempts.jsonl'
 
 BATCH_SIZES = [30, 50, 50, 50]
 LATER_BATCH_SIZE = 100
-HARD_CAP = 2000
+HARD_CAP = 1938
 
 RESULTS_FIELDS = [
     'order_index', 'sha256_committed', 'sha256_sent',
@@ -301,8 +301,6 @@ def classify_one(client, config, system_text, user_msg, order_index):
             resp = client.messages.create(
                 model=config['model_id'],
                 max_tokens=config['max_tokens'],
-                temperature=config['temperature'],
-                top_p=config['top_p'],
                 system=system_text,
                 tools=[config['tool_schema']],
                 tool_choice=config['tool_choice'],
