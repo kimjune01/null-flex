@@ -1,99 +1,142 @@
-# Preregistration: Author positive/null ratio MVP
+# Preregistration: Abstract classifier feasibility
 
 **Registered**: 2026-04-19
+**Revised**: 2026-04-19 (post codex adversarial review; git history tracks changes)
 **Author**: June Kim
-**Commit**: this file is registered by being committed before the experiment runs. Any subsequent edits are tracked in git history.
+**Commit**: this file is registered by being committed before the experiment runs.
 
-## Question
+## Scope of this study
 
-Can an LLM classify published paper abstracts into {positive, null, ambiguous, non-hypothesis-testing} with enough accuracy to compute a meaningful per-author positive-to-null ratio?
+This is a **classifier feasibility study**, not a trust-signal validation. The question is narrow:
+
+> Can an LLM classify individual paper abstracts into {positive, null, ambiguous, non-testing} with high enough per-class precision and recall to be a viable input to a future author-ratio pipeline?
+
+Author-level ratio accuracy, rank correlation, risk-band calibration, and trust-signal validity are **future studies**, not tested here. 60 labeled papers across 20 authors is not adequate to validate author-level metrics, and no claim about author ratios is made from this experiment.
 
 ## Why
 
-The blog post [Science on Trial](https://june.kim/2026-04-19-science-on-trial) argues that credentials should be replaced as a trust signal by visible track record. A per-author positive/null ratio is the most concrete operationalization of "track record." This experiment tests whether the ratio can be computed at scale from public data.
+The blog post [Science on Trial](https://june.kim/2026-04-19-science-on-trial) argues trust should flow from track record, not credentials. The `null-flex` project aims to operationalize this as a per-author positive/null ratio. Before building the pipeline, we need evidence that an LLM can label abstracts accurately enough. This study answers only that prior question.
 
 ## Pre-registered hypothesis
 
-**H1**: An LLM-classified positive/null ratio for an author, compared against human-labeled ground truth on a held-out sample of that author's papers, agrees on paper-level classification at or above **80% accuracy** (weighted by: positive correctly identified, null correctly identified, equal weight).
+**H1**: On a held-out reference-labeled sample, the LLM classifier achieves **both**:
+- **Positive class**: precision ≥ 0.80 and recall ≥ 0.80
+- **Null class**: precision ≥ 0.80 and recall ≥ 0.80
 
-**H0**: Classification agreement falls below 80%.
+**H0**: Either precision or recall for either class falls below 0.80.
 
-## Pre-declared design
+Ambiguous and non-testing classes have no threshold; confusion matrix for them is reported as secondary.
+
+**Why 0.80 for each of four values**: precision below 0.80 means more than 1 in 5 labeled positives (or nulls) are wrong, which corrupts the numerator of any downstream ratio. Recall below 0.80 means more than 1 in 5 real positives (or nulls) are missed, which corrupts the denominator. Four constraints of 0.80 each is a feasibility floor, not a deployment guarantee. A future study tied to author-level error tolerance would set tighter thresholds.
+
+## Sample
 
 ### Authors
 
-**Sample**: 20 authors selected before the experiment runs. Mix of:
-- 5 known for aggressive publishing (e.g., authors of retracted/disputed work)
-- 5 known for transparent / null-reporting practice (Gelman, Simonsohn, Nosek, Lakens, Chambers tier)
-- 10 randomly sampled from OpenAlex authors with 20+ works in psychology, economics, or biomedicine
-
-The 20 names are committed to a separate file (`authors.txt`) before any classification runs.
+- **Primary validation sample**: 20 authors drawn uniformly at random from OpenAlex authors satisfying all of:
+  - Has ≥ 30 works of type `article` or `preprint` with non-empty abstract
+  - Has at least one work with OpenAlex concept `psychology`, `economics`, or `biology` (covering biomedicine)
+  - Has an ORCID or is disambiguated with affiliation
+- **Random seed**: `20260419` (today's date).
+- **Query snapshot date**: 2026-04-19, recorded in `authors.txt` alongside the author IDs and the exact OpenAlex query.
+- **No handpicked authors in the primary sample.** A separate stress-test appendix may include famous authors (Gelman, Nosek, Ariely, Cuddy, etc.), but those are qualitative cases only and do not enter the primary metric.
 
 ### Papers per author
 
-- For each author, pull the 30 most recent articles or preprints via OpenAlex (type ∈ {article, preprint}).
-- Exclude: books, book chapters, datasets, letters, editorials, retractions, errata.
-- Target total: 20 × 30 = 600 abstracts.
-- Papers without abstracts are excluded and counted separately. If exclusion reduces the sample below 400, the experiment is underpowered and is flagged as such before analysis.
+- For each of the 20 authors, pull **15 papers** sampled uniformly at random from their eligible corpus (type ∈ {article, preprint}, abstract non-empty, not retracted at snapshot time).
+- Retraction flag is recorded separately. Retractions are excluded from classifier evaluation because the question is "what does the abstract say," but the future author-ratio pipeline will incorporate retractions as a separate input.
+- Target total: 20 × 15 = **300 abstracts**.
+- Random seed for paper selection: `20260419` combined with author ID hash.
 
-### Classification prompt
+### Reference labels
 
-The classifier prompt is committed to `classifier_prompt.md` before running, and does not change during the experiment. A revision would require a new preregistration.
+- A **stratified subsample of 100 papers** (not 60) is labeled before the classifier runs.
+- Stratification: 25 papers selected by LLM-independent heuristic keyword classifier (Appendix B) for each of the four provisional classes, so the reference sample is not skewed by natural prevalence.
+- Labels produced by the author (June Kim) working from a written codebook (`CODEBOOK.md`, committed before labeling starts).
+- **Single labeler caveat**: these are "author reference labels," not independent ground truth. A real trust-signal validation would require two blinded labelers with inter-rater agreement. This MVP does not claim that rigor and cannot ship as a public-facing trust signal on its evidence alone.
+- Labels committed to `reference_labels.csv` with ISO-8601 timestamps per row.
 
-Categories:
-- **positive**: paper tests a hypothesis and reports a statistically significant or practically meaningful effect supporting the tested hypothesis
-- **null**: paper tests a hypothesis and reports no significant effect, or an effect inconsistent with the hypothesis
-- **ambiguous**: paper tests a hypothesis but the abstract does not clearly state the direction of the result
-- **non-testing**: paper is a methods paper, review, theoretical proposal, or otherwise not a hypothesis test
+## Classifier
 
-### Ground truth
+### Inputs
 
-A random 10% sample of papers (60 papers) is labeled by the author (June Kim) before seeing the LLM's classification. Labels are committed to `ground_truth.csv` with timestamps proving blindness.
+- **Blinded condition (primary)**: title + abstract only. No author names, affiliations, journal, DOI, year, or citation count.
+- **Unblinded condition (secondary)**: title + abstract + year + author names + venue. Reported separately to measure how much the LLM uses metadata priors vs. abstract content.
 
-### Primary outcome
+### Model config
 
-Weighted accuracy on the 60-paper ground-truth subset:
-- weight_positive × (LLM positives that matched human positives / total human positives)
-- weight_null × (LLM nulls that matched human nulls / total human nulls)
-- weights: equal (0.5 / 0.5)
+Committed to `model_config.json` before running:
+- Provider, model ID
+- Temperature = 0 (for determinism)
+- System prompt
+- Output schema (JSON with `class`, `confidence_0_to_1`, `reasoning_one_sentence`)
+- Retry policy (max 3, exponential backoff)
+- Malformed output handling (retry once, else label as `parse_error`)
 
-## Pre-declared decision rules
+### Prompt
 
-| Weighted accuracy | Decision |
+Committed to `classifier_prompt.md` before running. No edits during the experiment. Revisions require a new preregistration.
+
+## Ratio formula (for future pipeline, not tested here)
+
+For the eventual author ratio, the intended formula is:
+
+```
+ratio = positive_count / (positive_count + null_count)
+```
+
+- `ambiguous` and `non-testing` are **excluded** from numerator and denominator.
+- Author with fewer than 10 classified-non-ambiguous papers has no published ratio (shown as "insufficient sample").
+- Confidence interval (Jeffreys prior, 95%) displayed alongside point estimate.
+- This formula is preregistered for the future pipeline, not evaluated in this feasibility study.
+
+## Decision rules
+
+Evaluated on the 100-paper reference sample after all 300 classifications complete.
+
+| Outcome | Decision |
 |---|---|
-| ≥ 90% | Ship prototype, scale to 200 authors. |
-| 80–90% | Ship prototype with "beta / known-error" label. Iterate classifier. |
-| 70–80% | Do not ship. Rewrite prompt. Re-preregister. |
-| < 70% | Classifier approach fails. Consider pivot to pre-registration cross-reference (OSF/ClinicalTrials) instead of abstract classification. |
+| Both precision and recall ≥ 0.80 for positive AND null | **Continue feasibility.** Reserve a fresh 100-paper held-out set, run on 200 additional authors, then plan author-level validation. |
+| 0.70 ≤ precision or recall < 0.80 for positive or null | **Do not continue with current prompt.** Write new prompt, re-preregister, collect new reference labels, retest. |
+| < 0.70 on any primary metric | **Classifier approach fails for this MVP.** Pivot to pre-registration cross-reference (OSF / ClinicalTrials.gov outcome fields) or to full-text classification. |
 
-## Pre-declared secondary analyses
+**No ship-to-public decision is triggered by this study.** The most positive outcome is "continue feasibility." Public deployment of ratios requires author-level validation that this study does not perform.
 
-- Per-category precision/recall on the four classes
-- Calibration of LLM's confidence (if the prompt asks for confidence)
-- Disagreement breakdown: which paper types / fields produce the most classification errors
+## Held-out set protection
 
-None of these change the primary decision.
+If primary metrics fall below 0.80 and the prompt is rewritten, the current 100-paper reference set becomes **development data**. The next preregistration must specify a fresh, separately-labeled held-out set. No claim may be made on the original 100 after the prompt has seen them, directly or indirectly.
 
 ## Stopping rule
 
-The experiment completes when all 600 classifications finish. No peeking at results before all 600 are done. If API rate limits or failures truncate below 400, report the truncation and treat the result as inconclusive.
+- Classify all 300 papers under the blinded condition, then all 300 under the unblinded condition.
+- No peeking at metrics until both runs are complete.
+- If API failures or parse errors exceed 10% on any author, that author's papers are excluded and the result is flagged as partially complete.
 
-## What I will publish
+## Reporting
 
-Everything. The author list, the prompt, the raw classifications, the ground truth labels, the disagreements, the final decision. Regardless of outcome.
-
-If the classifier fails at < 80%, that is itself the result, and it will be written up with the same care as a success.
+Published regardless of outcome:
+- `authors.txt` — the 20 primary validation authors
+- `papers.csv` — the 300 papers with metadata
+- `reference_labels.csv` — my 100 reference labels with timestamps
+- `classifier_prompt.md`, `model_config.json`, `CODEBOOK.md`
+- `blinded_results.csv`, `unblinded_results.csv` — full classifier outputs
+- Confusion matrices, per-class precision/recall, per-field breakdown
+- Every disagreement between reference labels and classifier labels
 
 ## What would falsify the broader project
 
-The positive/null ratio concept fails if:
+The classifier-feasibility frame is narrow but what it cannot establish still matters. Even if H1 holds, the broader null-flex project fails if any of the following is later shown:
 
-1. The classifier cannot reach 70% accuracy even after iteration → abstracts don't carry enough signal.
-2. The classifier works but ratios don't correlate with replication rates on downstream validation (future work) → the ratio reflects noise, not integrity signal.
-3. The classifier works but gaming is trivially easy → the metric collapses to something worse than what it replaces.
+1. Author-level ratios computed from paper labels have large absolute error or poor rank correlation with human assessments.
+2. Abstract-level classification captures author rhetoric, not underlying methodological integrity. A gaming audit of abstract wording edits shows labels flip trivially.
+3. Author ratios fail to correlate with replication rate of those authors' positive findings in downstream validation on replication-project datasets.
 
-Any of these outcomes will be reported with the same weight as a success.
+None of these is tested in this MVP. They are the next three preregistrations after this one, if this one passes.
 
-## Registered: 2026-04-19
+## Known limitations of this preregistration
 
-The sha of this file at commit time is the registration. Subsequent edits create a visible git diff.
+1. **Single labeler.** Author reference labels encode the author's theory. Future replications should use independent blinded labelers.
+2. **Small sample.** 100 reference labels produces Wilson 95% CIs around ~±9 percentage points at 80% precision. The 0.80 threshold is therefore a lower-bound check, not a calibration claim.
+3. **Abstract-only evaluation.** Full text would be more reliable. Out of scope for MVP.
+4. **Field coverage.** Psychology, economics, biomedicine are covered. STEM, humanities, and field-specific conventions are not evaluated.
+5. **No pre-registration cross-reference.** Papers' OSF / ClinicalTrials registrations are not checked. A future study should test whether registry outcomes agree with abstract labels.
