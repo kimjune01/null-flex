@@ -17,6 +17,23 @@ Author-level ratio accuracy, rank correlation, risk-band calibration, and trust-
 
 The blog post [Science on Trial](https://june.kim/2026-04-19-science-on-trial) argues trust should flow from track record, not credentials. The `null-flex` project aims to operationalize this as a per-author positive/null ratio. Before building the pipeline, we need evidence that an LLM can label abstracts accurately enough. This study answers only that prior question.
 
+## Precedent coding scheme
+
+The classifier and codebook adopt **Fanelli (2010)** as the primary precedent. Fanelli hand-coded 2,434 papers across 20 disciplines using this rule:
+
+> Read title, abstract, and conclusion. Identify the **first explicitly stated testable hypothesis**. Classify as **positive** if the authors claim the hypothesis was supported (including partially), **negative** if they claim it was not.
+
+`null-flex` extends Fanelli's scheme minimally:
+
+| Fanelli class | `null-flex` class | Rule |
+|---|---|---|
+| positive | **positive** | First hypothesis supported per the authors' claim |
+| negative (not supported) | **null** | First hypothesis explicitly not supported |
+| negative (partially supported) | **ambiguous** | First hypothesis mixed / partial / conflicting results |
+| excluded | **non-testing** | No testable hypothesis stated (methods, review, theory, descriptive) |
+
+See `PRIOR_ART.md` for full reasoning. The `CODEBOOK.md` will be a Fanelli-style decision tree with explicit credit and the two additional bucket rules.
+
 ## Pre-registered hypothesis
 
 **H1**: On a held-out reference-labeled sample, the LLM classifier achieves **both**:
