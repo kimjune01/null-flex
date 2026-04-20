@@ -1,0 +1,43 @@
+{
+  "provider": "anthropic",
+  "model_id": "claude-sonnet-4-6",
+  "temperature": 0,
+  "max_tokens": 512,
+  "top_p": 1.0,
+  "response_format": {
+    "type": "json_schema",
+    "schema": {
+      "type": "object",
+      "required": ["class", "confidence_0_to_1", "reasoning_one_sentence"],
+      "properties": {
+        "class": {
+          "type": "string",
+          "enum": ["met", "not_met", "ambiguous"]
+        },
+        "confidence_0_to_1": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "reasoning_one_sentence": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "retry_policy": {
+    "max_retries": 3,
+    "backoff": "exponential",
+    "initial_delay_seconds": 1,
+    "max_delay_seconds": 30,
+    "retry_on_status_codes": [429, 500, 502, 503, 504],
+    "retry_on_exceptions": ["ReadTimeout", "ConnectionError"]
+  },
+  "parse_policy": {
+    "max_parse_retries": 1,
+    "on_parse_failure": "mark_as_parse_error"
+  },
+  "seed_note": "Temperature is 0 for deterministic output; no provider-side seed is set because the Anthropic API does not expose one. Temperature=0 is the deterministic guarantee.",
+  "committed_date": "2026-04-19"
+}
