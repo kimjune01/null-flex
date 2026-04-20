@@ -1,4 +1,4 @@
-# Preregistration: Abstract classifier feasibility (RCT pilot, sequential)
+# Preregistration: Abstract classifier feasibility (Bayesian adaptive)
 
 **Registered**: 2026-04-19
 **Author**: June Kim
@@ -7,7 +7,7 @@
 
 > Given the abstract of a pre-registered RCT, can an LLM classify the primary outcome as {met, not met, ambiguous} in agreement with the trial's ClinicalTrials.gov Results Database record?
 
-Sequential design: small pilot first, scale only if needed.
+No human labeling. Ground truth is registry-derived via committed parser. Sequential classification with Bayesian stopping rules; adaptive batching.
 
 ## Ground truth
 
@@ -15,135 +15,173 @@ Sequential design: small pilot first, scale only if needed.
 
 - **met** if the posted primary-outcome result crosses its pre-specified threshold.
 - **not_met** if it does not.
-- **excluded** if the registry lacks sufficient data. Excluded trials are removed at sample-construction time.
+- **excluded** if the registry lacks sufficient data.
 
-The parser is the ground truth. No human labeling. If the parser has a bug, that is a programming-error condition.
+Excluded trials are removed at sample-construction time.
+
+**Prospective registration** = `study_first_posted_date < start_date` per ClinicalTrials.gov fields. Operationalized in `sample_trials.py`.
 
 ## Classifier classes
 
-| Class | Rule |
+| Class | Rule (for the classifier) |
 |---|---|
 | **met** | Abstract claims the primary outcome reached its threshold |
 | **not_met** | Abstract claims the primary outcome did not reach the threshold |
 | **ambiguous** | Abstract is unclear, qualified, or partial |
 
-## Pre-registered hypothesis
+## Metrics tracked (four parallel Beta posteriors)
 
-**H1**: Classifier achieves all four metrics ≥ 0.80 on the primary sample:
-- `met` precision ≥ 0.80
-- `met` recall ≥ 0.80
-- `not_met` precision ≥ 0.80
-- `not_met` recall ≥ 0.80
+For each of the four primary metrics, maintain an independent Beta posterior updated after every classification:
 
-Evaluated against `registry_gt.csv`.
-
-## Sample and sequential design
-
-**Corpus eligibility**: Completed, posted results, prospectively registered, English-language paper with PubMed abstract, registry sufficient for `extract_gt.py` to produce `met` or `not_met`. Full query committed in `trials.csv`.
-
-**Stage 1 (pilot)**: 60 trials drawn uniformly at random from eligible corpus, seed `20260419`. Classifier runs on all 60 under blinded input (title + abstract only). Computes four primary metrics vs registry ground truth.
-
-**Stage 1 decision**:
-
-| Stage 1 outcome | Decision |
+| Metric | Beta parameters |
 |---|---|
-| All four metrics ≥ 0.80 AND Wilson 95% lower bound ≥ 0.70 on all four | **Success. Stop with success.** Continue feasibility. |
-| Any metric < 0.60 | **Clear failure. Stop with failure.** MVP fails. |
-| Anything else (inconclusive) | **Proceed to Stage 2.** |
+| `met` precision | α = 0.5 + TP_met, β = 0.5 + FP_met |
+| `met` recall | α = 0.5 + TP_met, β = 0.5 + FN_met |
+| `not_met` precision | α = 0.5 + TP_not_met, β = 0.5 + FP_not_met |
+| `not_met` recall | α = 0.5 + TP_not_met, β = 0.5 + FN_not_met |
 
-At 60 trials with ~50/50 class prevalence, Wilson 95% CIs are ~±12pp. The ≥0.70 lower bound requires an observed point estimate of roughly ≥0.80.
+Jeffreys prior (Beta(0.5, 0.5)) on each. Independent-marginals model: we ignore positive correlation between metrics (they come from the same confusion matrix). This is conservative for the joint-success claim because real positive correlation would tighten the joint posterior faster.
 
-**Stage 2 (only if Stage 1 inconclusive)**: pull 140 additional trials from the same eligible corpus using same seed convention (seed `20260419-stage2`), uniformly at random, excluding Stage 1 trials. Run classifier under blinded input. Combine with Stage 1 to evaluate on all 200 trials.
+## Bayesian decision rules
 
-**Stage 2 decision**:
+At each batch boundary, compute posterior probabilities:
 
-| Stage 2 outcome on combined N=200 | Decision |
-|---|---|
-| All four metrics ≥ 0.80 | **Continue feasibility.** |
-| Any metric < 0.80 | **MVP fails.** |
+**Stop with SUCCESS** if, for all four metrics simultaneously:
+- P(metric ≥ 0.80 | data) ≥ 0.95
 
-No Stage 3. The design caps at N=200 total.
+**Stop with FAILURE** if, for any single metric:
+- P(metric < 0.70 | data) ≥ 0.95
 
-**No peeking except at the committed Stage 1 decision point.** During Stage 1 classification, only pipeline-health metrics (parse-error rate, API-failure rate) are visible to the operator. Classifier agreement with registry is computed only after all 60 trials classified.
+**Otherwise**: continue sampling. Pull next batch.
 
-## Programming-error conditions (abort, fix, restart)
+These thresholds (0.80 / 0.70 / 0.95) are constant across all batches. The success rule requires all four marginals to cross 0.95 posterior mass above 0.80. The failure rule lets any single marginal trigger failure if it's clearly below 0.70.
 
-1. Prompt truncation.
-2. Schema violation rate > 20% in first 20 classifications.
-3. Blinding failure (metadata field injected into blinded view). Abstract-internal citations are not leakage.
-4. Input-corpus mismatch.
-5. Model-version drift.
-6. `extract_gt.py` bug demonstrable on spot-check: fix parser, recommit `registry_gt.csv`, restart from trial 1.
+Success threshold interpretation: "95% posterior confidence that the metric is ≥ 0.80."
+Failure threshold interpretation: "95% posterior confidence that the metric is below 0.70."
 
-On any abort: document in `WORKLOG.md`, commit fix, restart.
+## Adaptive batching
+
+- **Batch 1**: 30 trials.
+- **Batches 2–4**: 50 trials each.
+- **Subsequent batches**: 100 trials each.
+- **Hard cap**: N = 2,000 total.
+
+Rationale: small first batch to catch catastrophic failures fast; growing batches as posteriors sharpen and the remaining question is precision rather than direction. At a ~100K-trial corpus and ~$0.01/call, N=2000 costs ≈ $20; there is no reason to skimp.
+
+**If N=2000 is reached without triggering either stopping rule**: report as *indeterminate within the 2,000-trial budget*. Publish posteriors with 95% credible intervals. Not a success; not a failure; the classifier sits in the 0.70–0.80 band at full N.
+
+## No peeking except at batch boundaries
+
+During classification of a batch, only pipeline-health metrics (parse-error rate, API-failure rate) are visible. Posteriors are updated and inspected only at batch boundaries.
+
+## Sample and commitment
+
+**Full eligible corpus** pulled at snapshot, query and timestamp committed in `trials.csv`.
+
+**Full ordered sample** of 2,000 trials drawn uniformly at random from eligible corpus, seed `20260419`, committed to `sample_order.csv` **before the first classification runs**. This is the single sampling decision for the study. Batches are consecutive slices of this order:
+
+- Batch 1 = trials 1–30
+- Batch 2 = trials 31–80
+- Batch 3 = trials 81–130
+- Batch 4 = trials 131–180
+- Batch 5 = trials 181–280
+- Batch 6 = trials 281–380
+- ... (each subsequent batch of 100)
+
+`sample_order.csv` commits the full 2,000 so no trial selection can flex after seeing early results.
+
+## Programming-error conditions (abort, fix, full restart from trial 1)
+
+1. Prompt truncation detected.
+2. Schema violation rate > 20% in first 30 classifications.
+3. Blinding failure: blinded view contains a metadata field it should not. Abstract-internal citations are not leakage.
+4. Input-corpus mismatch across committed files.
+5. Model-version drift: provider returns different model ID than committed.
+6. `extract_gt.py` bug discovered: fix, recommit `registry_gt.csv`, restart from trial 1.
+
+On abort: document in `WORKLOG.md`, commit fix, restart from trial 1.
 
 ## Futility conditions
 
-1. Parse-error + API-failure rate > 30% over any 50 consecutive classifications within a stage → stage technically failed, H1 not evaluable.
+Two independent futility rules, computed separately.
 
-No classifier-performance futility stop.
+### Pipeline futility (infrastructure failure)
+
+`parse_error` + `api_failure` rate > 30% over any 50 consecutive classifications → run technically failed; posteriors reported descriptively; no decision.
+
+### Statistical futility (classifier stuck in the indeterminate band)
+
+At each batch boundary, after updating posteriors, compute the **predictive probability of success (PPoS)** and the **predictive probability of failure (PPoF)** for the remaining budget up to N=2000.
+
+- PPoS = probability, averaged over the current posterior, that the cumulative posteriors at some future batch ≤ N=2000 will cross the success criterion (all four marginals ≥ 0.95 mass above 0.80).
+- PPoF = probability, averaged over the current posterior, that some marginal will cross the failure criterion (≥ 0.95 mass below 0.70) by N=2000.
+
+Computed by Monte Carlo: draw 1,000 samples of the true metric rates from the current posterior; for each, simulate remaining classifications as Bernoulli at that rate; at each simulated batch boundary apply the real stopping rules; fraction that would terminate success = PPoS, fraction that would terminate failure = PPoF.
+
+**Futility stop**: if PPoS + PPoF < 0.10 at any batch boundary (i.e., < 10% probability of crossing either decision threshold by N=2000), stop for statistical futility. Report cumulative posteriors and the PPoS/PPoF values at termination.
+
+The futility rule prevents burning the full budget on a classifier that is plausibly stuck in the 0.70–0.80 indeterminate band. The 0.10 threshold is conservative: we stop only when additional data is unlikely to produce a decision.
+
+**No peeking at classifier metrics for any purpose other than computing the Bayesian decision rules and PPoS/PPoF.** The operator does not inspect point estimates, disagreement rates, or confusion matrices between batch boundaries.
 
 ## Undefined-metric handling
 
-If either class is absent in the sample's registry ground truth, or the classifier produces zero predicted cases of either class, the undefined metric counts as failure at the current stage. No resampling.
+If at any batch boundary a metric's posterior parameters include α + β < 3 (less than 2.5 effective observations beyond the prior), that metric is held out from decision-rule evaluation until α + β ≥ 3. Decision rules evaluate only over metrics with sufficient support.
 
 ## Parse-error accounting
 
-Classifier outputs that fail to parse after 1 retry = `parse_error`. Post-retry API failures = `api_failure`. For any trial with either:
-- Registry-truth `met` → false negative on `met` recall.
-- Registry-truth `not_met` → false negative on `not_met` recall.
-- No positive or null prediction recorded → no false positive added to any precision denominator.
+`parse_error` or `api_failure` on a trial with registry-truth `met` → counted as false negative on `met` recall. Registry-truth `not_met` → false negative on `not_met` recall. No prediction recorded → no false positive added to any precision denominator.
 
 No trial excluded from metric denominators.
 
 ## Blinded input
 
-Blinded view = title + abstract only. No NCT ID, sponsor, authors, venue, DOI, year, or registry fields. `build_input.py` produces the blinded view from `trials.csv`; committed before classification.
+Title + abstract only. No NCT ID, sponsor, authors, venue, DOI, year, citation count, or registry fields. `build_input.py` produces the blinded view; committed.
 
 ## Classifier configuration
 
-- `classifier_prompt.md` — committed.
-- `model_config.json` — provider, model ID, temperature=0, JSON output schema, retry policy.
+- `classifier_prompt.md` — committed before first batch.
+- `model_config.json` — provider, model ID, temperature=0, JSON output schema, retry policy (max 3, exponential backoff), malformed-output handling.
 - No edits during the experiment.
-
-## Stopping rule
-
-- Classify Stage 1 (60 trials). Apply Stage 1 decision. If proceeding, classify Stage 2 (140 additional).
-- No metric inspection during a stage; only at stage boundaries.
-- Unblinded secondary condition is run after the primary stage(s) conclude, reported descriptively only. Not gated by H1.
 
 ## Reporting (published regardless of outcome)
 
-- `trials.csv` with query and snapshot metadata
-- `registry_gt.csv` with per-trial ground-truth label + source registry fields
+At each batch boundary and at termination:
+
+- `trials.csv` — eligible corpus snapshot with query + timestamp
+- `sample_order.csv` — committed ordered sample of 2,000
+- `registry_gt.csv` — per-trial ground truth + source registry fields
 - `sample_trials.py`, `build_input.py`, `extract_gt.py`, `classifier_prompt.md`, `model_config.json`
-- `stage1_results.csv` (and `stage2_results.csv` if run)
-- Confusion matrices, per-class precision and recall with 95% Wilson CIs
-- Every disagreement, with classifier reasoning field
+- `results.csv` — cumulative per-trial classifier outputs
+- `posteriors_by_batch.csv` — posterior parameters (α, β) for each of the four metrics at each batch boundary
+- Final confusion matrix, per-class precision/recall point estimates and 95% credible intervals
+- Final posterior probability that each metric is ≥ 0.80 and that each is < 0.70
+- Every disagreement between classifier and registry, with classifier reasoning
 
 ## What this study cannot falsify
 
-1. Generalization beyond RCTs (future).
-2. Author-level ratio validity (future).
-3. Integrity vs CONSORT rhetoric capture (future: spin audit).
-4. Correlation with replication success (future).
+1. Generalization beyond RCTs.
+2. Author-level ratio validity.
+3. Integrity vs CONSORT rhetoric capture.
+4. Correlation with replication success.
 
 ## Known limitations
 
-1. RCT scope only; no generalization claimed.
-2. Registry ≠ truth. Agreement with registry's machine-readable record is the measure; disagreements between registry and paper are flagged not adjudicated.
+1. RCT scope only.
+2. Registry is the measurement target, not truth.
 3. English + PubMed only.
-4. Single model, single prompt, single seed per stage.
-5. N=60 pilot has wide CIs; the design compensates by sequential escalation.
+4. Single model, single prompt, single seed.
+5. Independent-marginals Beta model ignores metric covariance; conservative for success, not failure.
 
 ## Lock status
 
-**Not yet locked.** Before Stage 1 runs:
+**Not yet locked.** Before first batch runs:
 
-- [ ] `sample_trials.py`, `build_input.py`, `extract_gt.py`
-- [ ] `trials.csv` — 60 Stage 1 trials with eligibility verified
-- [ ] `registry_gt.csv` — registry ground truth for the 60
+- [ ] `sample_trials.py`, `build_input.py`, `extract_gt.py` — all scripts
+- [ ] `trials.csv` — eligible corpus snapshot
+- [ ] `sample_order.csv` — committed ordered sample of 2,000
+- [ ] `registry_gt.csv` — registry ground truth for all 2,000
 - [ ] `classifier_prompt.md`
 - [ ] `model_config.json`
 
-Once committed, the preregistration locks. Edits after lock are tracked git amendments.
+Once all committed, preregistration locks. Edits after lock are tracked git amendments.
