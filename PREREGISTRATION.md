@@ -95,7 +95,7 @@ If N=2,000 is reached without success or failure, report as *indeterminate withi
 
 ## Sample commitment
 
-- **Full eligible corpus** pulled at AACT snapshot; query and timestamp in `trials.csv`.
+- **Full eligible corpus** drawn from the same ClinicalTrials.gov API v2 snapshot specified in the Corpus snapshot section above (`trials_raw.jsonl` + `snapshot.json`, filtered to eligible trials via `sample_trials.py`).
 - **Full ordered sample** of 2,000 trials drawn uniformly at random, seed `20260419`, committed to `sample_order.csv` **before the first classification runs**. Batches are consecutive slices. `sample_order.csv` commits all 2,000 so no trial can be added or reordered after seeing early results.
 
 ## Blinded input
@@ -134,7 +134,13 @@ For these: stop, fix, commit the fix (and a description of the bug in `WORKLOG.m
 
 For these: stop, fix, commit the fix with a description of the bug and the before/after impact on any already-computed posteriors, re-score, resume classification from where it stopped.
 
-**Raw cache is the audit trail.** All classifier outputs are saved to `results.csv` including raw model responses and timestamps, before any scoring. Re-scoring reads from this cache. If the raw cache is corrupted (should not happen under normal operation), treat as a classifier-behavior error and restart.
+**Raw cache is the audit trail.** Classifier outputs are saved across three append-only files before any scoring:
+
+- `results.csv` — one row per trial containing the final accepted classification (or parse_error / api_failure) and its raw response.
+- `response_attempts.jsonl` — one line per API attempt, including parse-retry rejects and API-exception attempts that were superseded. Preserves every raw response the provider returned, not just the final one.
+- `drift_quarantine.jsonl` — any API response whose `model` field differed from the committed `model_config.json`, persisted before the run aborts.
+
+Re-scoring reads from `results.csv`. If any of the three files is corrupted (should not happen under normal operation), treat as a classifier-behavior error and restart.
 
 **No mid-flight edits to the classifier prompt or model config.** Fixes to `classifier_prompt.md` or `model_config.json` always require a full restart. The prompt and config are the inputs to the classifier; changing them mid-run changes the classifier.
 
@@ -160,7 +166,9 @@ Computation: let N_remaining = 2,000 − N_current. The future trials are the ne
 
 PPoS and PPoF are the fractions triggering SUCCESS and FAILURE respectively.
 
-**Futility stop** if PPoS + PPoF < 0.10 (strict inequality). Monte Carlo standard error at 10,000 samples is ≤ 0.005, below the 0.10 threshold by a wide margin.
+**Futility stop** if PPoS + PPoF < 0.10 (strict inequality). Monte Carlo standard error at 10,000 outer samples is ≤ 0.005, below the 0.10 threshold by a wide margin.
+
+**Inner Monte Carlo sample count for re-applied decision rules inside each outer simulation**: 1,000 samples per marginal Beta check and per joint Dirichlet check. Rationale: inner MC at 10,000 as used for real boundary decisions would require ~6×10⁹ Beta draws per futility check in stdlib Python (roughly 10+ hours); 1,000 samples gives standard error ≤ 0.016 on a single 0.95 boundary probability estimate, which is vanishingly small relative to the 0.10 PPoS+PPoF stop threshold after averaging over 10,000 outer simulations. The inner MC is a second-order noise source for the reported PPoS/PPoF and does not enter the real boundary decision.
 
 Burn-in: no futility checks before N = 150.
 
@@ -171,6 +179,8 @@ At each batch boundary and at termination:
 - `trials.csv`, `sample_order.csv`, `registry_gt.csv`
 - All scripts and configs: `sample_trials.py`, `build_input.py`, `extract_gt.py`, `classifier_prompt.md`, `model_config.json`
 - `results.csv` — cumulative per-trial classifier outputs with reasoning
+- `response_attempts.jsonl` — every raw API response observed, including parse-retry rejects and API-exception attempts
+- `drift_quarantine.jsonl` — any model-version-drift responses captured before abort (empty file if no drift occurred)
 - `posteriors_by_batch.csv` — Beta and Dirichlet parameters at each boundary
 - Final confusion matrix, per-class precision and recall with 95% credible intervals, and marginal posterior probabilities against 0.80 and 0.70
 - Every disagreement between classifier and registry
