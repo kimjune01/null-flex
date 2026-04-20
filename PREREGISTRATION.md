@@ -9,6 +9,8 @@
 
 No human labeling. Ground truth is registry-derived via committed parser. Sequential classification with Bayesian stopping rules; adaptive batching.
 
+**Task framing**: the experiment measures **agreement with the registry's judgment of whether the primary outcome was met**, not the classifier's ability to extract what the abstract claims verbatim. When an abstract spins a non-met primary outcome positively (e.g., emphasizing secondary endpoints, framing p=0.08 as a trend), a classifier that faithfully extracts the abstract's claim will disagree with the registry. That disagreement is counted as a classifier miss. This MVP does not separate extraction-accuracy failures from spin-following failures; it measures combined agreement with the registry. A future study could decompose the two.
+
 ## Ground truth
 
 `extract_gt.py` (committed before any classification) reads each trial's Results Database record and produces:
@@ -20,6 +22,16 @@ No human labeling. Ground truth is registry-derived via committed parser. Sequen
 Excluded trials are removed at sample-construction time.
 
 **Prospective registration** = `study_first_posted_date < start_date` per ClinicalTrials.gov fields. Operationalized in `sample_trials.py`.
+
+**Trial-design cases the parser must handle explicitly** (operationalized in `extract_gt.py`, spec-locked before classification):
+
+- **Superiority trials**: met = primary outcome crossed its p-value / CI threshold in the hypothesized direction.
+- **Non-inferiority and equivalence trials**: met = non-inferiority margin / equivalence interval satisfied as pre-registered. A "no significant difference" result in a non-inferiority trial is `met`, not `not_met`.
+- **Multiple primary outcomes**: tie-breaker = **any pre-registered primary outcome met → trial is `met`; only all pre-registered primary outcomes missed → trial is `not_met`**. Parser records which outcomes contributed.
+- **Multiple arms**: if the registration specifies one primary comparison, use it. If multiple primary comparisons exist, apply the "any met" tie-breaker.
+- **Amended primary outcomes**: if the primary outcome was amended after enrollment began, trial is **excluded** (pre-specification violated).
+
+**Corpus snapshot**: trials drawn from a specific **AACT (Aggregate Content of ClinicalTrials.gov) static snapshot**, date recorded in `trials.csv`. AACT is the version-pinned archival form of ClinicalTrials.gov; this ensures the corpus is reproducible even as the live registry changes.
 
 ## Classifier classes
 
@@ -44,22 +56,23 @@ Jeffreys prior (Beta(0.5, 0.5)) on each. Independent-marginals model: we ignore 
 
 ## Bayesian decision rules
 
-At each batch boundary, compute marginal posterior probabilities on each of the four metrics.
+At each batch boundary, compute decision probabilities from the joint posterior over the confusion matrix.
 
-**Stop with SUCCESS** if ALL of the following hold:
-- Each of the four metrics has sufficient support (α + β ≥ 10 after data; see undefined-metric rule).
-- For each of the four metrics: P(metric ≥ 0.80 | data) ≥ 0.95.
+**Joint posterior model**: Dirichlet-multinomial over the confusion matrix. Each row (registry-truth class) has a Dirichlet(0.5, 0.5, 0.5) prior over the three predicted classes {`met`, `not_met`, `ambiguous`}. Pipeline failures (`parse_error`, `api_failure`) are tracked in a separate Beta(0.5 + failures, 0.5 + successes) posterior and excluded from Dirichlet row counts. The joint posterior over all four metrics (`met` precision/recall, `not_met` precision/recall) is derived by Monte Carlo from Dirichlet + pipeline-failure draws using the scoring table.
 
-All four must be simultaneously satisfied. No partial-success path.
+**Stop with SUCCESS** if ALL:
+- All four metrics have sufficient support (α + β ≥ 10 derived from Beta marginals).
+- Joint posterior: P(all four metrics ≥ 0.80 | data) ≥ 0.95, computed by Monte Carlo on the Dirichlet-multinomial joint (10,000 samples per decision check; seed `20260419-decision` + batch number).
+- Abstention-rate gate: the overall `ambiguous` rate among classifier outputs on classified-so-far trials is ≤ 20%. (Prevents success by hedging.)
 
-**Stop with FAILURE** if for any single metric with sufficient support (α + β ≥ 10):
-- P(metric < 0.70 | data) ≥ 0.95.
+**Stop with FAILURE** if for any single metric with sufficient support:
+- P(metric < 0.70 | data) ≥ 0.95 on the marginal Beta posterior.
 
-Failure can trigger on any one metric. Success cannot.
+Failure can trigger on any one metric. Success requires all three conditions simultaneously.
 
-**Otherwise**: continue sampling. Pull next batch.
+**Otherwise**: continue sampling.
 
-Thresholds (0.80 / 0.70 / 0.95) are constant across all batches. This is a **marginal-threshold rule**, not a joint-posterior rule: the claim on success is "each of four marginals crossed 95% posterior mass above 0.80," not "95% joint posterior that all four simultaneously exceed 0.80." The two differ because the metrics share a confusion matrix.
+The success rule is now a **joint-posterior rule**, not marginal. The failure rule remains marginal (any one metric clearly low fails the study). The two asymmetric treatments reflect asymmetric stakes: success needs all four dimensions to hold; failure needs only one to miss.
 
 ## Scoring table (how each classifier output maps to the four metrics)
 
@@ -138,9 +151,9 @@ Let N_remaining = 2000 − N_current. The future trials are the next N_remaining
 
 1. Sample a confusion-matrix rate vector from the posterior predictive distribution. For each registry-truth class (`met`, `not_met`), draw a posterior sample of the classifier's predictive-class probabilities (three Dirichlet-multinomial rates over {`met`, `not_met`, `ambiguous`}). The Dirichlet posteriors are maintained alongside the four Beta marginals using only the subset of trials with a valid (non-failure) classifier output. Dirichlet prior: Dirichlet(0.5, 0.5, 0.5) per truth-class row. `parse_error` and `api_failure` events are **excluded from Dirichlet row counts**.
 2. Also sample a pipeline-failure rate p_fail ~ Beta(0.5 + failures_so_far, 0.5 + successes_so_far) where failures_so_far = count of `parse_error` + `api_failure` among classified-so-far trials and successes_so_far = count of valid outputs.
-3. For each future trial, generate the simulated classifier output via:
+3. For each future trial, generate the simulated classifier output:
    - Draw a Bernoulli(p_fail) pipeline-failure indicator.
-   - If failure: score the trial as `parse_error`/`api_failure` (no effect on Dirichlet posterior rows in subsequent simulated updates; FN for the registry-truth class's recall per the scoring table).
+   - If failure: score as a pipeline failure (no effect on Dirichlet posterior rows in subsequent simulated updates; FN for the registry-truth class's recall per the scoring table).
    - Else: draw one of {`met`, `not_met`, `ambiguous`} from the truth-class Dirichlet row sampled in step 1.
 3. At each simulated batch boundary up to N=2000, update the four Beta posteriors using the scoring table and check the real decision rules.
 4. Record whether the simulation triggered SUCCESS, FAILURE, or reached N=2000 without decision.
@@ -150,6 +163,8 @@ PPoS = fraction of simulations that triggered SUCCESS. PPoF = fraction that trig
 **Seed**: `20260419-futility` plus batch number. Committed in code before batch 1.
 
 **Futility stop**: if PPoS + PPoF < 0.10 AND the Monte Carlo standard error on PPoS + PPoF is < 0.005 (assured at 10,000 sims), stop for statistical futility. Strict inequality: PPoS + PPoF must be strictly below 0.10.
+
+**Futility burn-in**: futility checks are not applied for the first 150 classifications. Early-stage posteriors are too wide for PPoS/PPoF to be stable, and small-sample variance in the first 1–2 batches could trigger spurious futility stops.
 
 Report cumulative posteriors and the PPoS/PPoF values at termination.
 
