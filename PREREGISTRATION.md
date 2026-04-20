@@ -124,6 +124,28 @@ If any metric < 0.80 and the prompt is rewritten, the current 100-paper referenc
 - No metric inspection until both runs complete.
 - All 300 papers remain in metric denominators. No author is excluded. Parse-error and API-failure handling is specified in the "Parse errors and API failures" section above.
 
+## Programming-error and futility conditions
+
+**Mid-run inspection is restricted to pipeline health, not classifier performance.** The preregistered rule: during classification, the only metrics visible to the operator are infrastructure metrics (parse-error rate, API-failure rate, cost, elapsed time). Classification quality, confusion matrices, and per-class outputs are NOT inspected until both runs complete.
+
+**Programming-error conditions (trigger an abort, fix, and full restart from paper 1):**
+
+1. **Prompt truncation detected** — the model reports it did not receive the full prompt.
+2. **Schema violation rate > 20%** in the first 50 papers — the JSON output schema is wrong, not the classifier.
+3. **Blinding failure** — the blinded input ends up containing author name, venue, DOI, or year (e.g., via abstract leakage like "Smith et al. (2023) showed that..."). Fix the input sanitizer and restart.
+4. **Input-corpus mismatch** — `papers.csv` does not match `reserve_order.txt` or `reference_labels.csv` by paper ID.
+5. **Model-version drift** — the provider returns a different model ID than committed in `model_config.json`.
+
+On any programming-error abort: (a) document the error in `WORKLOG.md` with the commit SHA at the time of abort, (b) fix the bug, (c) commit the fix, (d) restart classification from paper 1. Partial runs are not mixed with final runs.
+
+**Futility conditions (trigger early stop, but the run still counts as the final run):**
+
+1. **Parse-error + API-failure rate exceeds 30%** over any 100 consecutive classifications — the infrastructure is broken; mark the run as technically failed per the existing 10% threshold, do not restart, do not evaluate H1.
+
+   Note: this is stricter than the 10% whole-run threshold. The 30%-of-100-consecutive trigger catches acute failures (API outage, rate-limit storm); the 10%-of-300 threshold catches cumulative issues.
+
+**No classifier-performance futility stop.** The study does not permit early termination because "it looks like H1 will fail." The 300-paper run completes regardless of how the classifier is performing on visible interim labels — because "visible interim labels" don't exist under the restricted-inspection rule.
+
 ## Reporting
 
 Published regardless of outcome:
