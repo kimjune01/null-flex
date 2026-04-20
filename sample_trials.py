@@ -60,16 +60,19 @@ def fetch_all_trials(raw_out_path):
     every trial JSON to raw_out_path (jsonl). Returns the snapshot
     timestamp and total count written.
     """
+    # Filter for interventional RCTs with results.
+    # filter.advanced uses CT.gov's area-filter syntax.
     query_params = {
         'filter.overallStatus': 'COMPLETED',
-        'filter.advanced': 'AREA[HasResults]true',
+        'filter.advanced': (
+            'AREA[HasResults]true AND AREA[StudyType]Interventional '
+            'AND AREA[DesignAllocation]Randomized'
+        ),
         'pageSize': str(PAGE_SIZE),
         'format': 'json',
-        'fields': (
-            'NCTId,BriefTitle,OfficialTitle,OverallStatus,HasResults,'
-            'StudyFirstPostDate,StartDate,PrimaryOutcome,OutcomeMeasure,'
-            'ReferencePMID,ReferenceCitation,StudyType,Phase'
-        ),
+        # No `fields` filter: fetch full records so extract_gt can see
+        # outcome analyses, p-values, CI bounds, and non-inferiority
+        # margins. The full record is our snapshot.
     }
     snapshot_ts = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
     n = 0

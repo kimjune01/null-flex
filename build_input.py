@@ -100,6 +100,7 @@ def main():
     sample_path = 'sample_order.csv'
     raw_path = 'trials_raw.jsonl'
     out_path = 'blinded_inputs.jsonl'
+    audit_path = 'inputs_audit.jsonl'
 
     # Load the raw snapshot keyed by NCT ID
     trials_by_nct = {}
@@ -112,6 +113,7 @@ def main():
             if nct:
                 trials_by_nct[nct] = t
 
+    audit_rows = []
     with open(sample_path) as fsin, open(out_path, 'w') as fout:
         reader = csv.DictReader(fsin)
         for row in reader:
@@ -119,28 +121,50 @@ def main():
             order_index = int(row['order_index'])
             trial = trials_by_nct.get(nct)
             if trial is None:
-                sys.stderr.write(f'WARN: NCT {nct} not in {raw_path}\n')
-                continue
+                raise RuntimeError(
+                    f'NCT {nct} from sample_order.csv is missing in {raw_path}. '
+                    f'trials_raw.jsonl should contain every sampled NCT. '
+                    f'Aborting per the prereg sample-integrity commitment.'
+                )
             pmid = _first_pmid_for_trial(trial)
             if not pmid:
-                sys.stderr.write(f'WARN: NCT {nct} has no PMID\n')
-                continue
+                raise RuntimeError(
+                    f'NCT {nct} is in sample_order.csv but has no PMID. '
+                    f'sample_trials.py should have excluded it at eligibility. '
+                    f'Fix corpus building and regenerate sample_order.csv.'
+                )
             abstract = get_abstract(pmid)
             if not abstract:
-                sys.stderr.write(f'WARN: PMID {pmid} has no abstract\n')
-                continue
+                raise RuntimeError(
+                    f'PMID {pmid} (NCT {nct}) has no abstract retrievable from PubMed. '
+                    f'sample_trials.py should have verified abstract availability. '
+                    f'Fix corpus building and regenerate sample_order.csv.'
+                )
             title = _brief_title(trial)
             prompt_input = _build_prompt_input(title, abstract)
             digest = hashlib.sha256(prompt_input.encode('utf-8')).hexdigest()
+            # Blinded file contains only order_index, sha256, and prompt_input.
+            # Audit-only metadata (nct_id, pmid, title, abstract separately)
+            # is written to inputs_audit.jsonl below so the classifier runner
+            # cannot accidentally send identifying fields.
             fout.write(json.dumps({
+                'order_index': order_index,
+                'sha256': digest,
+                'prompt_input': prompt_input,
+            }) + '\n')
+            audit_rows.append({
                 'order_index': order_index,
                 'nct_id': nct,
                 'pmid': pmid,
                 'sha256': digest,
                 'title': title,
                 'abstract': abstract,
-                'prompt_input': prompt_input,
-            }) + '\n')
+            })
+
+
+    with open(audit_path, 'w') as faudit:
+        for row in audit_rows:
+            faudit.write(json.dumps(row) + '\n')
 
 
 if __name__ == '__main__':

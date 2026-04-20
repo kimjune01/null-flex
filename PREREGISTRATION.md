@@ -27,7 +27,7 @@ Operationalized before classification:
 - **Multiple arms**: use the registration's primary comparison; fall back to any-met if several primary comparisons exist.
 - **Amended primary outcomes**: trial `excluded` (pre-specification violated).
 
-Corpus drawn from a pinned **AACT static snapshot**; date and query recorded in `trials.csv`.
+**Corpus snapshot**: trials pulled from the ClinicalTrials.gov API v2 with a specific date-stamped query; the raw JSON responses are cached to `trials_raw.jsonl` before any classification runs. The cache is the snapshot: subsequent runs read from the cache, not the live API, so the corpus is reproducible even as the registry changes. `snapshot.json` records the fetch timestamp and query.
 
 ## Classifier classes
 
@@ -186,8 +186,39 @@ At each batch boundary and at termination:
 
 1. RCT scope only.
 2. Registry is the measurement target, not truth.
-3. English + PubMed only.
+3. English + PubMed only (language not yet filtered via PubMed metadata; relies on PubMed's default English-bias).
 4. Single model, single prompt, single seed.
+5. **`extract_gt.py` does not yet detect primary-outcome amendments via the change-history API**; relies on the registration-vs-start date check as a proxy for prospective registration, which is weaker.
+6. **Non-inferiority / equivalence logic in `extract_gt.py` uses a directional-heuristic approximation** (bigger-is-better for NI; CI-within-margin for equivalence). Complex effect scales (ratios, transformed effects, smaller-is-better outcomes) may be mislabeled. Trials where the parser cannot determine direction fall through to `excluded`.
+7. **Multiple analyses per outcome**: the parser takes `analyses[0]` as the primary analysis. CT.gov convention puts the primary there, but this is not enforced.
+8. **P-value parsing**: only plain floats are parsed. Strings like `<0.001` or `NS` fall through to exclusion. The parser uses strict `<` against threshold; `p = 0.05` exactly is `not_met`.
+
+## Checklist trace (from /prereg-audit)
+
+Each question from the 20-question audit is answered or explicitly skipped.
+
+| # | Source | Answer |
+|---|---|---|
+| 1 | Bacon (systematic) | Uniform random from committed `sample_order.csv`. |
+| 2 | Bacon (fixed procedure) | All scripts and configs committed before classification. |
+| 3 | Descartes (assumptions that would invalidate) | Assumes (a) CT.gov registry outcome records reflect what the trial found; (b) PubMed abstracts correspond to the registered trial; (c) temperature=0 is sufficiently deterministic on Anthropic's side. Falsifying any invalidates agreement as a meaningful metric. |
+| 4 | Hume (mechanism) | Correlation between classifier output and registry label. No causal claim. |
+| 5 | Hume (generalization) | Does not generalize beyond pre-registered RCTs with posted results; stated in Known Limitations. |
+| 6 | Mill (one thing at a time) | N/A: this is a classifier-evaluation study, not a treatment comparison. |
+| 7 | Mill (control) | N/A: no control arm. |
+| 8 | Chamberlin (competing explanations) | Agreement can reflect (a) accurate extraction, (b) classifier repeating abstract spin that happens to align with registry, (c) LLM using world-knowledge priors to guess registry outcome from trial topic. (c) is partly controlled by blinding; (a) vs (b) is not separated in this MVP. |
+| 9 | Fisher (randomization) | Sampling is uniform random with committed seed `20260419`. |
+| 10 | Popper (what would falsify H1) | Failure rule: P(metric < 0.70) ≥ 0.95 on any one of four metrics. |
+| 11 | Popper (falsification bar informative) | 0.70/0.80 thresholds are above chance for a 3-class task; failing fails the specific claim. |
+| 12 | Kuhn (invisible assumptions) | Assumes CONSORT-style abstracts report primary outcomes directly. Fails for fields/eras where abstracts emphasize secondary findings by convention. |
+| 13 | Platt (excludes alternatives) | Success vs failure rules distinguish: the classifier either clears 0.80 or clearly misses. |
+| 14 | Feynman (how would I fool myself) | Most likely self-fooling modes: (a) classifier using metadata that leaks through the abstract (NCT ID strings in abstract text, sponsor names); (b) registry parser bugs that systematically favor `met`; (c) prompt wording that nudges toward `met` on ambiguous cases. Blinding, parser code review, and the abstention gate are the countermeasures. |
+| 15 | Pearl (causal claim) | No causal claim; pure classifier-agreement measurement. |
+| 16 | Ioannidis (power) | Sequential escalation to N=2000 keeps posteriors tight against the 0.80 bar; PPoS futility prevents burning budget on indeterminate results. |
+| 17 | Mayo (severity) | Joint Dirichlet success rule + abstention gate + all-four-metric requirement make the test hard to pass. |
+| 18 | Gwern (publish the trail) | Reporting section commits to publishing everything: raw outputs, posteriors, disagreements, code, config. |
+| 19 | Gwern (timestamped predictions) | Decision rules, thresholds, and sample committed via git SHA before any classification. |
+| 20 | Ramdas (anytime-valid) | Bayesian posteriors are anytime-valid by construction; PPoS is specified with fixed seed and 10,000 samples. |
 
 ## Lock status
 
