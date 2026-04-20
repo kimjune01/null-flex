@@ -44,20 +44,39 @@ Jeffreys prior (Beta(0.5, 0.5)) on each. Independent-marginals model: we ignore 
 
 ## Bayesian decision rules
 
-At each batch boundary, compute posterior probabilities:
+At each batch boundary, compute marginal posterior probabilities on each of the four metrics.
 
-**Stop with SUCCESS** if, for all four metrics simultaneously:
-- P(metric ≥ 0.80 | data) ≥ 0.95
+**Stop with SUCCESS** if ALL of the following hold:
+- Each of the four metrics has sufficient support (α + β ≥ 10 after data; see undefined-metric rule).
+- For each of the four metrics: P(metric ≥ 0.80 | data) ≥ 0.95.
 
-**Stop with FAILURE** if, for any single metric:
-- P(metric < 0.70 | data) ≥ 0.95
+All four must be simultaneously satisfied. No partial-success path.
+
+**Stop with FAILURE** if for any single metric with sufficient support (α + β ≥ 10):
+- P(metric < 0.70 | data) ≥ 0.95.
+
+Failure can trigger on any one metric. Success cannot.
 
 **Otherwise**: continue sampling. Pull next batch.
 
-These thresholds (0.80 / 0.70 / 0.95) are constant across all batches. The success rule requires all four marginals to cross 0.95 posterior mass above 0.80. The failure rule lets any single marginal trigger failure if it's clearly below 0.70.
+Thresholds (0.80 / 0.70 / 0.95) are constant across all batches. This is a **marginal-threshold rule**, not a joint-posterior rule: the claim on success is "each of four marginals crossed 95% posterior mass above 0.80," not "95% joint posterior that all four simultaneously exceed 0.80." The two differ because the metrics share a confusion matrix.
 
-Success threshold interpretation: "95% posterior confidence that the metric is ≥ 0.80."
-Failure threshold interpretation: "95% posterior confidence that the metric is below 0.70."
+## Scoring table (how each classifier output maps to the four metrics)
+
+For each reference-labeled trial with registry ground truth G and classifier prediction C:
+
+| G | C | Affects |
+|---|---|---|
+| met | met | TP for `met` (both precision and recall) |
+| met | not_met | FN for `met` recall; FP for `not_met` precision |
+| met | ambiguous | FN for `met` recall; contributes nothing to any precision |
+| met | parse_error / api_failure | FN for `met` recall; contributes nothing to any precision |
+| not_met | not_met | TP for `not_met` (both precision and recall) |
+| not_met | met | FN for `not_met` recall; FP for `met` precision |
+| not_met | ambiguous | FN for `not_met` recall; contributes nothing to any precision |
+| not_met | parse_error / api_failure | FN for `not_met` recall; contributes nothing to any precision |
+
+Registry ground truth of `excluded` is impossible by construction (excluded trials are removed before sampling). Ambiguous classifier predictions count as missed recall for whichever class the registry says, and do not contribute to precision.
 
 ## Adaptive batching
 
@@ -113,20 +132,33 @@ Two independent futility rules, computed separately.
 
 At each batch boundary, after updating posteriors, compute the **predictive probability of success (PPoS)** and the **predictive probability of failure (PPoF)** for the remaining budget up to N=2000.
 
-- PPoS = probability, averaged over the current posterior, that the cumulative posteriors at some future batch ≤ N=2000 will cross the success criterion (all four marginals ≥ 0.95 mass above 0.80).
-- PPoF = probability, averaged over the current posterior, that some marginal will cross the failure criterion (≥ 0.95 mass below 0.70) by N=2000.
+**Computation (fully specified):**
 
-Computed by Monte Carlo: draw 1,000 samples of the true metric rates from the current posterior; for each, simulate remaining classifications as Bernoulli at that rate; at each simulated batch boundary apply the real stopping rules; fraction that would terminate success = PPoS, fraction that would terminate failure = PPoF.
+Let N_remaining = 2000 − N_current. The future trials are the next N_remaining entries of `sample_order.csv` in order (committed, so future registry-truth labels are known and fixed). For each of 10,000 Monte Carlo simulations:
 
-**Futility stop**: if PPoS + PPoF < 0.10 at any batch boundary (i.e., < 10% probability of crossing either decision threshold by N=2000), stop for statistical futility. Report cumulative posteriors and the PPoS/PPoF values at termination.
+1. Sample a confusion-matrix rate vector from the posterior predictive distribution. Specifically: for each registry-truth class (`met`, `not_met`), draw a posterior sample of the classifier's predictive-class probabilities (three Dirichlet-multinomial-derived rates over {`met`, `not_met`, `ambiguous`}). The Dirichlet posteriors are maintained alongside the four Beta marginals using the same data stream (Dirichlet(0.5, 0.5, 0.5) prior per truth-class row of the confusion matrix).
+2. For each future trial, use its known registry-truth label to index the sampled rate vector, and draw the simulated classifier output from a categorical over {`met`, `not_met`, `ambiguous`}. Include `parse_error`/`api_failure` at the observed empirical rate so far.
+3. At each simulated batch boundary up to N=2000, update the four Beta posteriors using the scoring table and check the real decision rules.
+4. Record whether the simulation triggered SUCCESS, FAILURE, or reached N=2000 without decision.
 
-The futility rule prevents burning the full budget on a classifier that is plausibly stuck in the 0.70–0.80 indeterminate band. The 0.10 threshold is conservative: we stop only when additional data is unlikely to produce a decision.
+PPoS = fraction of simulations that triggered SUCCESS. PPoF = fraction that triggered FAILURE.
+
+**Seed**: `20260419-futility` plus batch number. Committed in code before batch 1.
+
+**Futility stop**: if PPoS + PPoF < 0.10 AND the Monte Carlo standard error on PPoS + PPoF is < 0.005 (assured at 10,000 sims), stop for statistical futility. Strict inequality: PPoS + PPoF must be strictly below 0.10.
+
+Report cumulative posteriors and the PPoS/PPoF values at termination.
+
+The futility rule prevents burning the full budget on a classifier plausibly stuck in the 0.70–0.80 indeterminate band.
 
 **No peeking at classifier metrics for any purpose other than computing the Bayesian decision rules and PPoS/PPoF.** The operator does not inspect point estimates, disagreement rates, or confusion matrices between batch boundaries.
 
 ## Undefined-metric handling
 
-If at any batch boundary a metric's posterior parameters include α + β < 3 (less than 2.5 effective observations beyond the prior), that metric is held out from decision-rule evaluation until α + β ≥ 3. Decision rules evaluate only over metrics with sufficient support.
+A metric has **sufficient support** when α + β ≥ 10 (at least 9 effective observations beyond the Jeffreys prior).
+
+- **Success** cannot trigger unless all four metrics have sufficient support. Even if three metrics have crossed the success threshold, the fourth's absence of support means the experiment continues.
+- **Failure** can trigger on any metric with sufficient support. Metrics below support are simply not yet evaluable.
 
 ## Parse-error accounting
 
