@@ -55,12 +55,18 @@ on the 100-paper reference-labeled sample under the blinded input condition.
 
 **Papers**: 15 per author sampled uniformly at random from eligible non-retracted corpus. Seed `20260419` + author ID hash. Target: 300 abstracts.
 
-**Reference labels**: 100 papers labeled from the 300 before classifier runs. **Sampling method: uniform random without replacement.** No heuristic-keyword stratification (removed; introduces too many unspecified rules). Natural-prevalence labeling.
+**Reference labels**: 100 papers labeled from the 300 before classifier runs. Sampling method: uniform random without replacement. Natural-prevalence labeling (no heuristic stratification).
 
 - Labels produced by the author (June Kim) from `CODEBOOK.md`.
-- **Reference-label input blinding matches classifier input blinding**: the labeler sees title + abstract only, same as the blinded classifier. No author names, affiliations, venue, DOI, year, citations, or URL. A blinding check is committed: the labeling script records what fields were shown, and the git history shows the labels are committed before any metadata is cross-referenced.
-- Labels written to `reference_labels.csv` with ISO-8601 timestamps per row.
-- **Single-labeler caveat**: these are **author reference labels**, not independent ground truth. A real trust-signal validation requires two blinded labelers + inter-rater agreement. This MVP does not claim that rigor.
+- **Reference-label input blinding matches classifier input blinding**: labeler sees title + abstract only. No author names, affiliations, venue, DOI, year, citations, or URL. The labeling script (`label.py`, committed) produces a blinded view from `papers.csv`; the git diff of what's shown is auditable.
+- **Labeling protocol**: sessions ≤ 2 hours each, split across ≥ 2 days to avoid fatigue drift. Labeler allowed up to 3 minutes per abstract; spending longer indicates genuine boundary case and the label defaults to `ambiguous` with a note.
+- **Escape hatch**: if an abstract is genuinely unclassifiable under the codebook (e.g., too short, retracted, wrong language), label as `unclassifiable`. These are excluded from precision/recall computation. Count reported separately. If > 15% of the 100 are unclassifiable, labeling budget is extended with new random draws.
+- **Commit ordering** (lock-critical):
+  1. Commit `CODEBOOK.md`, `authors.txt`, `papers.csv`, `classifier_prompt.md`, `model_config.json`.
+  2. Produce `reference_labels.csv` from blinded view, committed **before** running the classifier.
+  3. Record `sha256(reference_labels.csv)` in the commit message so retroactive edits are visible.
+  4. Run classifier. Compare.
+- **Single-labeler caveat**: these are **author reference labels**, not independent ground truth. A real trust-signal validation requires ≥ 2 blinded labelers with inter-rater agreement. This MVP does not claim that rigor.
 
 **Consequence of natural-prevalence sampling**: if the 100-paper sample contains <10 human-labeled nulls, `null` precision/recall may be noisy. In that case, classifier feasibility is reported as "inconclusive on null class" and the study either extends labeling (new preregistration with fresh budget) or declares null-class feasibility untested.
 
