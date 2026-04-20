@@ -136,8 +136,12 @@ At each batch boundary, after updating posteriors, compute the **predictive prob
 
 Let N_remaining = 2000 − N_current. The future trials are the next N_remaining entries of `sample_order.csv` in order (committed, so future registry-truth labels are known and fixed). For each of 10,000 Monte Carlo simulations:
 
-1. Sample a confusion-matrix rate vector from the posterior predictive distribution. Specifically: for each registry-truth class (`met`, `not_met`), draw a posterior sample of the classifier's predictive-class probabilities (three Dirichlet-multinomial-derived rates over {`met`, `not_met`, `ambiguous`}). The Dirichlet posteriors are maintained alongside the four Beta marginals using the same data stream (Dirichlet(0.5, 0.5, 0.5) prior per truth-class row of the confusion matrix).
-2. For each future trial, use its known registry-truth label to index the sampled rate vector, and draw the simulated classifier output from a categorical over {`met`, `not_met`, `ambiguous`}. Include `parse_error`/`api_failure` at the observed empirical rate so far.
+1. Sample a confusion-matrix rate vector from the posterior predictive distribution. For each registry-truth class (`met`, `not_met`), draw a posterior sample of the classifier's predictive-class probabilities (three Dirichlet-multinomial rates over {`met`, `not_met`, `ambiguous`}). The Dirichlet posteriors are maintained alongside the four Beta marginals using only the subset of trials with a valid (non-failure) classifier output. Dirichlet prior: Dirichlet(0.5, 0.5, 0.5) per truth-class row. `parse_error` and `api_failure` events are **excluded from Dirichlet row counts**.
+2. Also sample a pipeline-failure rate p_fail ~ Beta(0.5 + failures_so_far, 0.5 + successes_so_far) where failures_so_far = count of `parse_error` + `api_failure` among classified-so-far trials and successes_so_far = count of valid outputs.
+3. For each future trial, generate the simulated classifier output via:
+   - Draw a Bernoulli(p_fail) pipeline-failure indicator.
+   - If failure: score the trial as `parse_error`/`api_failure` (no effect on Dirichlet posterior rows in subsequent simulated updates; FN for the registry-truth class's recall per the scoring table).
+   - Else: draw one of {`met`, `not_met`, `ambiguous`} from the truth-class Dirichlet row sampled in step 1.
 3. At each simulated batch boundary up to N=2000, update the four Beta posteriors using the scoring table and check the real decision rules.
 4. Record whether the simulation triggered SUCCESS, FAILURE, or reached N=2000 without decision.
 
