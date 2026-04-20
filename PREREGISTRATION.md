@@ -95,8 +95,9 @@ If N=2,000 is reached without success or failure, report as *indeterminate withi
 
 ## Sample commitment
 
-- **Full eligible corpus** drawn from the same ClinicalTrials.gov API v2 snapshot specified in the Corpus snapshot section above (`trials_raw.jsonl` + `snapshot.json`, filtered to eligible trials via `sample_trials.py`).
-- **Full ordered sample** of 2,000 trials drawn uniformly at random, seed `20260419`, committed to `sample_order.csv` **before the first classification runs**. Batches are consecutive slices. `sample_order.csv` commits all 2,000 so no trial can be added or reordered after seeing early results.
+- **Full eligible corpus** drawn from the same ClinicalTrials.gov API v2 snapshot specified in the Corpus snapshot section above (`trials_raw.jsonl` + `snapshot.json`, filtered to eligible trials via `sample_trials.py` and then `filter_abstracts.py`). The CT.gov snapshot of 2026-04-20 yielded 39,595 completed randomized trials with results, of which 1,991 passed CT.gov-side eligibility and 1,938 additionally had a PubMed abstract retrievable via E-utilities. Final corpus = 1,938.
+- **Eligibility extended pre-lock to include retrievable PubMed abstract.** `sample_trials.py` originally verified a PMID reference existed; some PMIDs have no abstract in PubMed. A trial without an abstract cannot be classified from a blinded view, so we added `filter_abstracts.py` to drop those NCTs before `sample_order.csv` is finalized. Dropped NCTs are logged in `dropped_no_abstract.csv`. 53 trials dropped at this step.
+- **Full ordered sample** of up to 2,000 trials drawn uniformly at random from the 1,938 eligible, seed `20260419`, committed to `sample_order.csv` **before the first classification runs**. With N=1,938 < 2,000, the entire corpus is included; the adaptive hard cap is effectively N=1,938. Batches are consecutive slices. `sample_order.csv` commits every eligible NCT so no trial can be added or reordered after seeing early results.
 
 ## Blinded input
 

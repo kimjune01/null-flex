@@ -1,0 +1,4 @@
+trials_raw.jsonl
+pubmed_cache/
+*.log
+__pycache__/
