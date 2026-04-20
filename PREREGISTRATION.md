@@ -45,9 +45,16 @@ on the 100-paper reference-labeled sample under the blinded input condition.
 
 **Why 0.80 on each**: below 0.80 precision, more than 1 in 5 classifier-labeled positives (or nulls) are wrong, which corrupts the numerator of any downstream ratio. Below 0.80 recall, more than 1 in 5 real positives (or nulls) are missed, which corrupts the denominator. Four floors of 0.80 is a feasibility check, not a deployment calibration.
 
-**Undefined metrics**: if the reference sample contains zero cases in `positive` or `null`, or if the classifier produces zero predicted cases of either class, the undefined metric counts as failure of H1. Re-sampling is not permitted.
+**Undefined metrics**: if the reference sample contains zero cases in `positive` or `null`, or if the classifier produces zero predicted cases of either class, the undefined metric counts as failure of H1. Re-sampling is not permitted. No extension-of-labeling branch exists; natural prevalence is part of the design.
 
-**Parse errors**: classifier outputs that fail to parse after 1 retry are labeled `parse_error` and counted against recall for the human-labeled class they targeted. They do not enter precision numerator.
+**Parse errors and API failures**: classifier outputs that fail to parse after 1 retry are labeled `parse_error`. Post-retry API failures are labeled `api_failure`. For any reference-labeled paper with `parse_error` or `api_failure`:
+- If the human label is `positive`, it contributes a false negative to `positive` recall.
+- If the human label is `null`, it contributes a false negative to `null` recall.
+- It contributes no positive or null prediction, so no false-positive is added to either class's precision denominator.
+
+If the total rate of `parse_error` + `api_failure` across all 300 classified papers exceeds 10%, the run is flagged as **technically failed** (infrastructure issue, not classifier issue); metrics are still reported descriptively but H1 cannot be evaluated.
+
+No author is excluded from metrics for any reason. All 300 sampled papers remain in the denominator.
 
 ## Sample
 
@@ -55,12 +62,17 @@ on the 100-paper reference-labeled sample under the blinded input condition.
 
 **Papers**: 15 per author sampled uniformly at random from eligible non-retracted corpus. Seed `20260419` + author ID hash. Target: 300 abstracts.
 
-**Reference labels**: 100 papers labeled from the 300 before classifier runs. Sampling method: uniform random without replacement. Natural-prevalence labeling (no heuristic stratification).
+**Reference labels**: 100 classifiable papers labeled from the 300 before classifier runs.
+
+- **Selection procedure**: `sample_reference.py` (committed before labeling) using seed `20260419-reference`, after sorting `papers.csv` by stable OpenAlex paper ID. The script produces an ordered `reserve_order.txt` of all 300 paper IDs; labeling proceeds down this list until 100 classifiable papers are labeled.
+- **Unclassifiable replacement is deterministic**: if a paper is marked `unclassifiable` during labeling (see escape hatch below), the next paper in `reserve_order.txt` is labeled; no discretionary choice of replacement. The `reserve_order.txt` is committed before labeling begins.
+- **Sample-quality failure threshold**: if more than 15 papers are marked `unclassifiable` before reaching 100 classifiable labels, the run is flagged as sample-quality failed; metrics still reported descriptively but H1 cannot be evaluated. Replacement continues mechanically through `reserve_order.txt` regardless.
+- Natural-prevalence labeling; no heuristic stratification.
 
 - Labels produced by the author (June Kim) from `CODEBOOK.md`.
 - **Reference-label input blinding matches classifier input blinding**: labeler sees title + abstract only. No author names, affiliations, venue, DOI, year, citations, or URL. The labeling script (`label.py`, committed) produces a blinded view from `papers.csv`; the git diff of what's shown is auditable.
 - **Labeling protocol**: sessions ≤ 2 hours each, split across ≥ 2 days to avoid fatigue drift. Labeler allowed up to 3 minutes per abstract; spending longer indicates genuine boundary case and the label defaults to `ambiguous` with a note.
-- **Escape hatch**: if an abstract is genuinely unclassifiable under the codebook (e.g., too short, retracted, wrong language), label as `unclassifiable`. These are excluded from precision/recall computation. Count reported separately. If > 15% of the 100 are unclassifiable, labeling budget is extended with new random draws.
+- **Escape hatch**: if an abstract is genuinely unclassifiable under the codebook (too short, wrong language, missing content), label as `unclassifiable`. Excluded from precision/recall computation. Count reported separately. Deterministic replacement proceeds down `reserve_order.txt`.
 - **Commit ordering** (lock-critical):
   1. Commit `CODEBOOK.md`, `authors.txt`, `papers.csv`, `classifier_prompt.md`, `model_config.json`.
   2. Produce `reference_labels.csv` from blinded view, committed **before** running the classifier.
@@ -68,7 +80,7 @@ on the 100-paper reference-labeled sample under the blinded input condition.
   4. Run classifier. Compare.
 - **Single-labeler caveat**: these are **author reference labels**, not independent ground truth. A real trust-signal validation requires ≥ 2 blinded labelers with inter-rater agreement. This MVP does not claim that rigor.
 
-**Consequence of natural-prevalence sampling**: if the 100-paper sample contains <10 human-labeled nulls, `null` precision/recall may be noisy. In that case, classifier feasibility is reported as "inconclusive on null class" and the study either extends labeling (new preregistration with fresh budget) or declares null-class feasibility untested.
+**Consequence of natural-prevalence sampling**: if the 100 classifiable reference labels contain zero `positive` or zero `null` cases, the corresponding precision/recall is undefined and H1 fails per the "Undefined metrics" rule. No extension branch; natural prevalence is part of the design.
 
 ## Classifier
 
@@ -110,7 +122,7 @@ If any metric < 0.80 and the prompt is rewritten, the current 100-paper referenc
 
 - Classify all 300 papers blinded, then all 300 unblinded.
 - No metric inspection until both runs complete.
-- If parse errors + API failures exceed 10% on any author, that author's papers are excluded from metrics and the result is flagged partially complete.
+- All 300 papers remain in metric denominators. No author is excluded. Parse-error and API-failure handling is specified in the "Parse errors and API failures" section above.
 
 ## Reporting
 
