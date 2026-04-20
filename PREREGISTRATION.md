@@ -110,16 +110,35 @@ If N=2,000 is reached without success or failure, report as *indeterminate withi
 
 During classification, only pipeline-health metrics (parse-error rate, API-failure rate) are visible. Point estimates, disagreements, and confusion matrices are inspected only at batch boundaries, and only for the Bayesian decision and PPoS/PPoF computations.
 
-## Programming-error conditions (abort, fix, full restart from trial 1)
+## Programming-error recovery
 
-1. Prompt truncation detected.
-2. Schema violation rate > 20% in the first 30 classifications.
-3. Blinding failure: blinded view contains a metadata field it should not. Abstract-internal citations ("Smith et al. 2023...") are not leakage.
-4. Input-corpus mismatch across committed files.
-5. Model-version drift: provider returns different model ID than committed.
-6. `extract_gt.py` bug discovered: fix, recommit `registry_gt.csv`, restart from trial 1.
+**Governing principle: data is sacred; code is not.** Raw classifier outputs, once produced under a locked prompt and model config, are immutable audit records. Scoring code, parsing code, and ground-truth parser code are all replaceable. A bug in code that only touches interpretation of the raw data can be fixed in-flight without discarding the classifier run. A bug in code that changed what the classifier saw or how it was configured cannot be fixed without a full restart, because the raw data itself is contaminated.
 
-Document each abort in `WORKLOG.md`.
+Programming errors are classified by which side of this line they fall on.
+
+**Classifier-behavior errors (full restart from trial 1):** the fix changes what the model saw or how it was configured, so prior outputs are invalid.
+
+1. Prompt truncation detected — model received a different prompt than committed.
+2. Blinding failure: blinded view contained a metadata field it should not. Abstract-internal citations ("Smith et al. 2023...") are not leakage.
+3. Model-version drift: provider returned different model ID than `model_config.json`.
+4. Input-corpus mismatch upstream of classification (e.g., `build_input.py` produced wrong abstracts for some NCT IDs).
+
+For these: stop, fix, commit the fix (and a description of the bug in `WORKLOG.md`), restart classification from trial 1. Prior classifier outputs are discarded, not mixed into the final result.
+
+**Scoring-only errors (fix in place, re-score, do not re-classify):** the fix changes how outputs are interpreted but does not change what the model produced. Re-calling the LLM would waste budget and risk introducing nondeterminism.
+
+1. Schema violation rate > 20% from a parsing bug in how classifier outputs are decoded — re-parse raw outputs with the fixed parser; cached raw responses are the input.
+2. `extract_gt.py` bug discovered — re-run `extract_gt.py` on cached registry data, recompute `registry_gt.csv`, re-score all existing classifier outputs against the new ground truth.
+3. Scoring-table implementation bug in metric updates — re-compute posteriors from the existing classifier outputs and corrected `registry_gt.csv`.
+4. Bug in PPoS/PPoF simulation code — re-run futility computation on existing posteriors.
+
+For these: stop, fix, commit the fix with a description of the bug and the before/after impact on any already-computed posteriors, re-score, resume classification from where it stopped.
+
+**Raw cache is the audit trail.** All classifier outputs are saved to `results.csv` including raw model responses and timestamps, before any scoring. Re-scoring reads from this cache. If the raw cache is corrupted (should not happen under normal operation), treat as a classifier-behavior error and restart.
+
+**No mid-flight edits to the classifier prompt or model config.** Fixes to `classifier_prompt.md` or `model_config.json` always require a full restart. The prompt and config are the inputs to the classifier; changing them mid-run changes the classifier.
+
+Document each recovery in `WORKLOG.md` with: the bug description, error class (classifier-behavior or scoring-only), commit SHA of the fix, and the before/after posterior state if scoring-only.
 
 ## Pipeline futility
 
